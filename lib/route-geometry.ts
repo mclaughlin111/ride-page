@@ -10,7 +10,7 @@ import type { Ride } from "./types";
 import { hostMatches, parseHttpsUrl } from "./urls";
 
 /**
- * Route geometry for the map overlay. Points are British National Grid
+ * Route geometry for the map overlay, resolved in the browser. Points are British National Grid
  * metres (EPSG:27700) to match the terrain, flattened as [e0, n0, e1, n1, ...].
  */
 export type RouteOverlay = {

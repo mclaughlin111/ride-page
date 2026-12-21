@@ -19,7 +19,7 @@ The map renders OS Terrain 50 elevation with Three.js / React Three Fiber in a d
 - Exaggeration slider (log scale) with 1×–20× stops for Bristol, up to 30× for Avon and up to 50× for the region. Terrain, roads, routes, labels and landmark models all use the same vertical scale.
 - OpenStreetMap layers (Bristol and Avon areas): roads, paths/cycleways/bridleways, rail, water, parks/woods and built-up areas. Area fills are rasterised onto the terrain; lines are draped on it and fade out by zoom level.
 - Illustrated low-poly landmark models (Clifton Suspension Bridge, Chew Valley Lake, Dundry, Park Street, Ashton Court, Harbourside and more) with three levels of detail: model, simplified model, icon, then hidden for minor landmarks.
-- **Routes** dropdown: None, a single ride's route, or All routes. Geometry comes from `GET /api/routes`, which reads each ride's existing route link. Public Ride with GPS `/routes/<id>` and `/trips/<id>` links (with `privacy_code` if present) are fetched server-side from RWGPS's public JSON and cached for 6 hours. No API key is needed. Strava, Komoot, Garmin and RWGPS short `/s/` links are listed as unavailable: they need an authenticated API integration (OAuth) that is not built.
+- **Routes** dropdown: None, a single ride's route, or All routes. Geometry is built in the browser from each ride's existing route link (via `GET /api/rides`). Public Ride with GPS `/routes/<id>` and `/trips/<id>` links (with `privacy_code` if present) are fetched client-side from RWGPS's public JSON (CORS-enabled; RWGPS blocks server/datacenter IPs with `418`) and cached in memory for 6 hours. No API key is needed. Strava, Komoot, Garmin and RWGPS short `/s/` links are listed as unavailable: they need an authenticated API integration (OAuth) that is not built.
 
 ### Map data
 
@@ -78,7 +78,6 @@ Note: Safari does not accept `Secure` cookies on plain `http://localhost` with `
 
 ```
 GET    /api/rides            public
-GET    /api/routes           public (route geometry for the map)
 POST   /api/rides            admin
 PUT    /api/rides/[id]       admin
 DELETE /api/rides/[id]       admin

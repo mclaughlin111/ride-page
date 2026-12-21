@@ -22,7 +22,8 @@ import {
   type OsmLayerId,
   type OsmMeta,
 } from "@/lib/terrain/osm";
-import type { RouteOverlay } from "@/lib/route-geometry";
+import { routeOverlays, type RouteOverlay } from "@/lib/route-geometry";
+import type { Ride } from "@/lib/types";
 import { useTheme } from "@/lib/theme";
 import { PALETTES } from "./palette";
 import type { RouteLine } from "./RouteLayer";
@@ -156,20 +157,22 @@ let routesRequest: Promise<RouteOverlay[]> | null = null;
 
 /**
  * Fetches route overlays. Concurrent callers share one request, but nothing
- * is cached past completion: each visit to the map (or a retry) asks the
- * server again, so newly added rides and recovered routes show up without a
- * full page reload. The server keeps its own cache of upstream results.
+ * is cached past completion: each visit to the map (or a retry) re-reads the
+ * rides, so newly added rides and recovered routes show up without a full
+ * page reload. Route geometry is fetched from the browser because Ride with
+ * GPS blocks datacenter IPs (418) but allows CORS from visitors; upstream
+ * results are cached in memory by routeOverlays.
  */
 function loadRoutes(): Promise<RouteOverlay[]> {
   if (!routesRequest) {
-    routesRequest = fetch(withBase("/api/routes"), { cache: "no-store" })
+    routesRequest = fetch(withBase("/api/rides"), { cache: "no-store" })
       .then((res) => {
-        if (!res.ok) throw new Error(`Routes request failed (${res.status}).`);
-        return res.json() as Promise<{ routes: RouteOverlay[] }>;
+        if (!res.ok) throw new Error(`Rides request failed (${res.status}).`);
+        return res.json() as Promise<{ rides: Ride[] }>;
       })
       .then((body) => {
-        if (!Array.isArray(body?.routes)) throw new Error("Routes response was malformed.");
-        return body.routes;
+        if (!Array.isArray(body?.rides)) throw new Error("Rides response was malformed.");
+        return routeOverlays(body.rides);
       })
       .finally(() => {
         routesRequest = null;
