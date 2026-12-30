@@ -291,6 +291,49 @@ describe("route geometry", () => {
     expect(r.status).toBe("unavailable");
     expect(r.reason).toMatch(/private/);
   });
+
+  it("draws the uploaded GPX when the route link cannot be drawn", async () => {
+    clearRouteCache();
+    const gpx = `<?xml version="1.0"?><gpx version="1.1"><trk><name>Guiting &amp; Ham</name><trkseg>${line(
+      -1.95, 51.88, -1.87, 51.93, 30,
+    )
+      .map(([lon, lat]) => `<trkpt lat="${lat}" lon="${lon}"><ele>100</ele></trkpt>`)
+      .join("")}</trkseg></trk></gpx>`;
+    const fetcher = vi.fn(async (url: string) =>
+      url.includes("ridewithgps") ? new Response("", { status: 403 }) : new Response(gpx),
+    );
+    const upload = { file: "ride-x-0000aaaa.gpx", name: "x.gpx", size: 1, uploadedAt: "2026-01-01T00:00:00.000Z" };
+    const out = await routeOverlays(
+      [
+        makeRide({ id: "s", route: { provider: "strava", url: "https://www.strava.com/activities/1" }, gpx: upload }),
+        makeRide({ id: "p", route: { provider: "ridewithgps", url: "https://ridewithgps.com/routes/9" }, gpx: upload }),
+        makeRide({ id: "g", route: undefined, gpx: upload }),
+      ],
+      fetcher as unknown as typeof fetch,
+    );
+    expect(out.map((r) => [r.rideId, r.status, r.provider, r.name])).toEqual([
+      ["s", "ok", "gpx", "Guiting & Ham"],
+      ["p", "ok", "gpx", "Guiting & Ham"],
+      ["g", "ok", "gpx", "Guiting & Ham"],
+    ]);
+    expect(out[0].start?.lat).toBeCloseTo(51.88);
+    expect(fetcher).toHaveBeenCalledWith("/api/rides/s/gpx", expect.anything());
+  });
+
+  it("keeps the link's reason when the GPX cannot be loaded", async () => {
+    clearRouteCache();
+    const fetcher = vi.fn(async () => new Response("", { status: 404 }));
+    const [r] = await routeOverlays(
+      [
+        makeRide({
+          route: { provider: "strava", url: "https://www.strava.com/activities/1" },
+          gpx: { file: "ride-x-0000aaaa.gpx", name: "x.gpx", size: 1, uploadedAt: "2026-01-01T00:00:00.000Z" },
+        }),
+      ],
+      fetcher as unknown as typeof fetch,
+    );
+    expect(r).toMatchObject({ status: "unsupported", provider: "strava" });
+  });
 });
 
 describe("osm decoding", () => {

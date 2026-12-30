@@ -972,7 +972,11 @@ export function MapView() {
         <p className="text-right text-[9px] tracking-[0.04em] text-hud-muted">
           {manifest.attribution}
           {osmMeta && <> · Map data {osmMeta.attribution}</>}
-          {routeLines.length > 0 && <> · Routes: Ride with GPS</>}
+          {drawableRoutes.some(
+            (r) =>
+              r.provider === "ridewithgps" &&
+              (activeChoice === "all" || activeChoice === r.rideId),
+          ) && <> · Routes: Ride with GPS</>}
         </p>
       </div>
     </section>

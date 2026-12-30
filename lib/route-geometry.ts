@@ -1,11 +1,13 @@
 import {
   parseTrack,
+
   toBng,
   trackWasRepaired,
   type MappableTrack,
   type TrackDiagnostics,
   type TrackIssue,
 } from "./route-track";
+import { withBase } from "./basePath";
 import type { Ride } from "./types";
 import { hostMatches, mapsUrlCoordinates, parseHttpsUrl } from "./urls";
 
@@ -294,7 +296,73 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Prom
   return out;
 }
 
-/** Resolves overlay geometry for every ride that has a route link. */
+/** Uploaded GPX file names are unique per upload, so a parsed file never goes stale. */
+const gpxCache = new Map<string, Promise<Fetched>>();
+
+const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+function decodeXml(value: string): string {
+  return value.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (whole, ref: string) => {
+    if (ref[0] !== "#") return XML_ENTITIES[ref] ?? whole;
+    const code = ref[1] === "x" || ref[1] === "X" ? parseInt(ref.slice(2), 16) : Number(ref.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+async function requestGpx(ride: Ride, fetcher: typeof fetch): Promise<Fetched> {
+  const unavailable = (code: RouteIssueCode, reason: string): Fetched => ({
+    provider: "gpx",
+    status: "unavailable",
+    code,
+    reason,
+  });
+  let text: string;
+  try {
+    const res = await fetcher(withBase(`/api/rides/${encodeURIComponent(ride.id)}/gpx`), {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) return unavailable("upstream_error", "The uploaded GPX file could not be loaded.");
+    text = await res.text();
+  } catch {
+    return unavailable("network", "Could not load the uploaded GPX file. Try again shortly.");
+  }
+  const track = parseTrack(text);
+  if (!track.ok) {
+    log("warn", `gpx for ${ride.id} not mappable: ${track.issue}`, track.diagnostics);
+    return { ...unavailable(track.issue, track.reason), diagnostics: track.diagnostics };
+  }
+  const name = decodeXml(text.match(/<trk\b[\s\S]*?<name>([^<]{1,200})<\/name>/)?.[1] ?? "").trim();
+  return {
+    provider: "gpx",
+    status: "ok",
+    name: name || ride.gpx?.name,
+    distanceM: track.lengthM,
+    points: track.points,
+    bounds: track.bounds,
+    start: track.start,
+    end: track.end,
+    diagnostics: track.diagnostics,
+  };
+}
+
+function fetchGpx(ride: Ride, fetcher: typeof fetch): Promise<Fetched> {
+  const key = `${ride.id}/${ride.gpx!.file}`;
+  const hit = gpxCache.get(key);
+  if (hit) return hit;
+  const promise = requestGpx(ride, fetcher).then((value) => {
+    // Only keep good results so a failed load is retried next time.
+    if (value.status !== "ok") gpxCache.delete(key);
+    return value;
+  });
+  gpxCache.set(key, promise);
+  return promise;
+}
+
+/**
+ * Resolves overlay geometry for every ride with a route link or an uploaded GPX.
+ * The route link wins; the GPX is drawn when the link cannot be (Strava, Garmin,
+ * private or failing Ride with GPS routes).
+ */
 export async function routeOverlays(
   rides: Ride[],
   fetcher: typeof fetch = fetch,
@@ -302,33 +370,37 @@ export async function routeOverlays(
   // Limited concurrency so a board with many routes doesn't burst Ride with
   // GPS into rate limiting.
   return mapLimited(
-    rides.filter((r) => r.route),
+    rides.filter((r) => r.route || r.gpx),
     CONCURRENCY,
     async (ride): Promise<RouteOverlay> => {
-        const stops = locateStops(ride.stops ?? []);
-        const base = {
-          rideId: ride.id,
-          title: ride.title,
-          date: ride.date,
-          ...(stops.length ? { stops } : {}),
+      const stops = locateStops(ride.stops ?? []);
+      const base = {
+        rideId: ride.id,
+        title: ride.title,
+        date: ride.date,
+        ...(stops.length ? { stops } : {}),
+      };
+      const route = ride.route;
+      const ref = route?.provider === "ridewithgps" ? parseRwgpsUrl(route.url) : null;
+      let fromLink: Fetched;
+      if (ref) {
+        fromLink = await fetchRwgps(ref, fetcher);
+      } else {
+        fromLink = {
+          provider: route?.provider ?? "gpx",
+          status: "unsupported",
+          code: "unsupported_link",
+          reason:
+            route?.provider === "ridewithgps"
+              ? "Use a full ridewithgps.com/routes/<id> link to show this route."
+              : route?.provider === "strava"
+                ? "Strava routes need a signed-in Strava API connection."
+                : "Only Ride with GPS routes can be drawn on the map.",
         };
-        const route = ride.route!;
-        const ref = route.provider === "ridewithgps" ? parseRwgpsUrl(route.url) : null;
-        if (!ref) {
-          return {
-            ...base,
-            provider: route.provider,
-            status: "unsupported" as const,
-            code: "unsupported_link" as const,
-            reason:
-              route.provider === "ridewithgps"
-                ? "Use a full ridewithgps.com/routes/<id> link to show this route."
-                : route.provider === "strava"
-                  ? "Strava routes need a signed-in Strava API connection."
-                  : "Only Ride with GPS routes can be drawn on the map.",
-          };
-        }
-        return { ...base, ...(await fetchRwgps(ref, fetcher)) };
+      }
+      if (fromLink.status === "ok" || !ride.gpx) return { ...base, ...fromLink };
+      const fromGpx = await fetchGpx(ride, fetcher);
+      return { ...base, ...(fromGpx.status === "ok" ? fromGpx : fromLink) };
     },
   );
 }
@@ -337,4 +409,5 @@ export function clearRouteCache() {
   cache.clear();
   lastGood.clear();
   inFlight.clear();
+  gpxCache.clear();
 }
