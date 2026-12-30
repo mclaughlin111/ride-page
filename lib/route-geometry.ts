@@ -7,7 +7,19 @@ import {
   type TrackIssue,
 } from "./route-track";
 import type { Ride } from "./types";
-import { hostMatches, parseHttpsUrl } from "./urls";
+import { hostMatches, mapsUrlCoordinates, parseHttpsUrl } from "./urls";
+
+/** A ride stop with a known position (BNG metres), for map markers. */
+export type RouteStop = {
+  id: string;
+  /** 1-based position in the ride's stop list. */
+  number: number;
+  name: string;
+  mapUrl?: string;
+  imageUrl?: string;
+  e: number;
+  n: number;
+};
 
 /**
  * Route geometry for the map overlay, resolved in the browser. Points are British National Grid
@@ -34,7 +46,52 @@ export type RouteOverlay = {
   diagnostics?: TrackDiagnostics;
   /** Served from an earlier good fetch because the latest one failed. */
   stale?: boolean;
+  /** Stops whose Google Maps link (or preview) gives a position. */
+  stops?: RouteStop[];
 };
+
+/** Stops positioned from their Maps link, falling back to the static preview image. */
+export function locateStops(stops: Ride["stops"]): RouteStop[] {
+  return stops.flatMap((stop, i) => {
+    const at = mapsUrlCoordinates(stop.mapUrl) ?? mapsUrlCoordinates(stop.imageUrl);
+    if (!at) return [];
+    const [e, n] = toBng.forward([at.lon, at.lat]);
+    return [
+      {
+        id: stop.id,
+        number: i + 1,
+        name: stop.name,
+        ...(stop.mapUrl ? { mapUrl: stop.mapUrl } : {}),
+        ...(stop.imageUrl ? { imageUrl: stop.imageUrl } : {}),
+        e: Math.round(e),
+        n: Math.round(n),
+      },
+    ];
+  });
+}
+
+/** Closest point on a flattened [e0, n0, e1, n1, ...] polyline. */
+export function nearestOnRoute(
+  points: ArrayLike<number>,
+  e: number,
+  n: number,
+): { e: number; n: number; distance: number } | null {
+  if (points.length < 2) return null;
+  let best = { e: points[0], n: points[1], distance: Math.hypot(points[0] - e, points[1] - n) };
+  for (let k = 2; k + 1 < points.length; k += 2) {
+    const ax = points[k - 2];
+    const ay = points[k - 1];
+    const dx = points[k] - ax;
+    const dy = points[k + 1] - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((e - ax) * dx + (n - ay) * dy) / len2));
+    const px = ax + t * dx;
+    const py = ay + t * dy;
+    const d = Math.hypot(px - e, py - n);
+    if (d < best.distance) best = { e: px, n: py, distance: d };
+  }
+  return best;
+}
 
 export type RouteIssueCode =
   | TrackIssue
@@ -248,7 +305,13 @@ export async function routeOverlays(
     rides.filter((r) => r.route),
     CONCURRENCY,
     async (ride): Promise<RouteOverlay> => {
-        const base = { rideId: ride.id, title: ride.title, date: ride.date };
+        const stops = locateStops(ride.stops ?? []);
+        const base = {
+          rideId: ride.id,
+          title: ride.title,
+          date: ride.date,
+          ...(stops.length ? { stops } : {}),
+        };
         const route = ride.route!;
         const ref = route.provider === "ridewithgps" ? parseRwgpsUrl(route.url) : null;
         if (!ref) {

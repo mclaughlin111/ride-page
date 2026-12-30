@@ -41,7 +41,8 @@ const AVON_CELL = 100;
 const REGION_RADIUS = 160_000;
 const REGION_CELL = 1000;
 
-// [name, lat, lon, optional { end: [lat, lon] } for features with a span]
+// [name, lat, lon, optional { start, end: [lat, lon] } for features with a
+// span, and/or { minor: true } for labels hidden until zoomed in]
 const BRISTOL_LANDMARKS = [
   ["Clifton Down", 51.4655, -2.6205],
   ["Clifton Suspension Bridge", 51.4548, -2.6281, { end: [51.4546, -2.6266], start: [51.4549, -2.6297] }],
@@ -99,6 +100,13 @@ const REGION_LANDMARKS = [
   ["Salisbury Plain", 51.22, -1.9],
   ["Malvern Hills", 52.104, -2.343],
   ["Black Mountains", 51.96, -3.08],
+  ["Cheltenham", 51.8995, -2.0712],
+  // Villages east of Cheltenham; `minor` labels only show when zoomed in.
+  ["Whittington", 51.8855, -1.9815, { minor: true }],
+  ["Withington", 51.8355, -1.9575, { minor: true }],
+  ["Brockhampton", 51.9005, -1.9495, { minor: true }],
+  ["Compton Abdale", 51.8469, -1.9146, { minor: true }],
+  ["Guiting Power", 51.9205, -1.8645, { minor: true }],
 ];
 
 /** OS National Grid 100 km square letters for an easting/northing. */
@@ -227,6 +235,7 @@ function writeDataset(id, label, grid, landmarks, contour) {
       ...(extra?.start && extra?.end
         ? { span: [en(extra.start[1], extra.start[0]), en(extra.end[1], extra.end[0])] }
         : {}),
+      ...(extra?.minor ? { minor: true } : {}),
     })),
   };
 }

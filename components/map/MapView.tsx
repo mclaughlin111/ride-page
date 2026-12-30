@@ -22,13 +22,15 @@ import {
   type OsmLayerId,
   type OsmMeta,
 } from "@/lib/terrain/osm";
-import { routeOverlays, type RouteOverlay } from "@/lib/route-geometry";
+import { nearestOnRoute, routeOverlays, type RouteOverlay } from "@/lib/route-geometry";
+import { resolveMapsUrl } from "@/lib/urls";
+import { PreviewImage } from "../PreviewImage";
 import type { Ride } from "@/lib/types";
 import { useTheme } from "@/lib/theme";
 import { PALETTES } from "./palette";
 import type { RouteLine } from "./RouteLayer";
-import { headingStore, hoverStore, labelElements, useStore } from "./mapStore";
-import type { MapMode } from "./TerrainScene";
+import { headingStore, hoverStore, labelElements, stopElements, useStore } from "./mapStore";
+import type { MapMode, StopAnchor } from "./TerrainScene";
 
 const TerrainScene = dynamic(() => import("./TerrainScene"), { ssr: false });
 
@@ -469,7 +471,92 @@ const LABEL_LAYOUT: Record<string, { stem: number; side: "left" | "right" }> = {
   "Mendip Hills": { stem: 12, side: "left" },
   Gloucester: { stem: 14, side: "left" },
   "Pen y Fan": { stem: 14, side: "left" },
+  Cheltenham: { stem: 34, side: "right" },
+  Whittington: { stem: 14, side: "left" },
+  Brockhampton: { stem: 30, side: "right" },
+  Withington: { stem: 12, side: "left" },
+  "Compton Abdale": { stem: 12, side: "right" },
+  "Guiting Power": { stem: 20, side: "right" },
 };
+
+/** Stops further than this from the route are treated as not on it. */
+const STOP_SNAP_M = 1500;
+
+type StopMarker = StopAnchor & {
+  number: number;
+  name: string;
+  color: string;
+  mapUrl?: string;
+  imageUrl?: string;
+};
+
+/**
+ * Small numbered markers hanging off the route on a thin angled stem. Hover
+ * (or focus/tap) reveals the Google Maps preview linking to the stop.
+ */
+function StopMarkers({ stops }: { stops: StopMarker[] }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      {stops.map((s) => {
+        const href = s.mapUrl ? resolveMapsUrl(s.mapUrl, s.name) : undefined;
+        return (
+          <div
+            key={s.key}
+            ref={(el) => {
+              if (el) stopElements.set(s.key, el);
+              else stopElements.delete(s.key);
+            }}
+            className="invisible absolute left-0 top-0"
+            data-testid="stop-marker"
+          >
+            <span
+              aria-hidden="true"
+              className="absolute -left-[2.5px] -top-[2.5px] h-[5px] w-[5px] rounded-full border bg-map-label"
+              style={{ borderColor: s.color }}
+            />
+            <span
+              aria-hidden="true"
+              className="absolute left-0 top-0 h-[22px] w-px origin-top bg-map-label-line"
+              style={{ transform: "rotate(-20deg)" }}
+            />
+            <div className="group pointer-events-auto absolute left-[1.5px] top-[20px] flex items-start gap-1">
+              <button
+                type="button"
+                aria-label={`Stop ${s.number}: ${s.name}`}
+                className="flex h-3.5 min-w-3.5 items-center justify-center border border-hud-line bg-map-label px-0.5 text-[8px] font-medium leading-none tabular-nums text-hud-strong"
+              >
+                {s.number}
+              </button>
+              <div className="pointer-events-none flex items-center gap-1.5 border border-hud-line bg-hud px-1.5 py-1 opacity-0 transition-opacity duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+                <span className="whitespace-nowrap text-[9px] uppercase tracking-[0.08em] text-hud-strong">
+                  {s.name}
+                </span>
+                {href && (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`Open ${s.name} in Google Maps (opens in a new tab)`}
+                    title="Open in Google Maps"
+                    className="block shrink-0 border border-hud-line hover:border-hud-line-strong"
+                  >
+                    {s.imageUrl ? (
+                      <PreviewImage src={s.imageUrl} alt="" className="block h-10 w-10 object-cover" />
+                    ) : (
+                      <svg viewBox="0 0 16 16" className="h-5 w-5 p-0.5 text-hud-strong" aria-hidden="true" fill="currentColor">
+                        <path d="M8 1.5a4.5 4.5 0 0 0-4.5 4.5c0 3.2 4.5 8.5 4.5 8.5s4.5-5.3 4.5-8.5A4.5 4.5 0 0 0 8 1.5Zm0 6.2a1.7 1.7 0 1 1 0-3.4 1.7 1.7 0 0 1 0 3.4Z" />
+                      </svg>
+                    )}
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function LandmarkLabels({ field }: { field: Heightfield }) {
   return (
@@ -477,6 +564,7 @@ function LandmarkLabels({ field }: { field: Heightfield }) {
       {field.landmarks.map((l) => {
         const layout = LABEL_LAYOUT[l.name] ?? { stem: 16, side: "right" };
         const left = layout.side === "left";
+        const top = l.minor ? -layout.stem - 15 : -layout.stem - 18;
         return (
           <div
             key={l.name}
@@ -486,16 +574,22 @@ function LandmarkLabels({ field }: { field: Heightfield }) {
             }}
             className="invisible absolute left-0 top-0"
           >
-            <span className="absolute -left-[3.5px] -top-[3.5px] h-[7px] w-[7px] rounded-full border border-map-label-line bg-map-label" />
+            <span
+              className={`absolute rounded-full border border-map-label-line bg-map-label ${
+                l.minor ? "-left-[2.5px] -top-[2.5px] h-[5px] w-[5px]" : "-left-[3.5px] -top-[3.5px] h-[7px] w-[7px]"
+              }`}
+            />
             <span
               className="absolute left-0 w-px bg-map-label-line"
               style={{ top: -layout.stem, height: layout.stem - 3 }}
             />
             <span
-              className={`absolute whitespace-nowrap border border-hud-line bg-map-label px-1.5 py-px text-[10px] uppercase leading-4 tracking-[0.08em] text-hud-strong ${
-                left ? "right-0" : "left-0"
-              }`}
-              style={{ top: -layout.stem - 18 }}
+              className={`absolute whitespace-nowrap border border-hud-line bg-map-label uppercase tracking-[0.08em] ${
+                l.minor
+                  ? "px-1 text-[9px] leading-[13px] text-hud-text"
+                  : "px-1.5 py-px text-[10px] leading-4 text-hud-strong"
+              } ${left ? "right-0" : "left-0"}`}
+              style={{ top }}
             >
               {l.name}
             </span>
@@ -548,6 +642,29 @@ export function MapView() {
           ? [{ id: r.rideId, color: routeColors[i % routeColors.length], points: r.points! }]
           : [],
       ),
+    [drawableRoutes, activeChoice, routeColors],
+  );
+  const stopMarkers = useMemo<StopMarker[]>(
+    () =>
+      drawableRoutes.flatMap((r, i) => {
+        if (activeChoice !== "all" && activeChoice !== r.rideId) return [];
+        return (r.stops ?? []).flatMap((stop) => {
+          const at = nearestOnRoute(r.points!, stop.e, stop.n);
+          if (!at || at.distance > STOP_SNAP_M) return [];
+          return [
+            {
+              key: `${r.rideId}:${stop.id}`,
+              e: at.e,
+              n: at.n,
+              number: stop.number,
+              name: stop.name,
+              color: routeColors[i % routeColors.length],
+              ...(stop.mapUrl ? { mapUrl: stop.mapUrl } : {}),
+              ...(stop.imageUrl ? { imageUrl: stop.imageUrl } : {}),
+            },
+          ];
+        });
+      }),
     [drawableRoutes, activeChoice, routeColors],
   );
 
@@ -656,9 +773,11 @@ export function MapView() {
             osm={osm}
             osmEnabled={osmEnabled}
             routes={routeLines}
+            stops={stopMarkers}
             palette={palette}
           />
           <LandmarkLabels key={field.id} field={field} />
+          <StopMarkers stops={stopMarkers} />
         </div>
       )}
 

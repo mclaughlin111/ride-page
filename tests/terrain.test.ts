@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   clearRouteCache,
+  locateStops,
+  nearestOnRoute,
   parseRwgpsUrl,
   routeOverlays,
   rwgpsJsonUrl,
@@ -12,12 +14,14 @@ import {
   decodeHeightfield,
   formatGridRef,
   fromScene,
+  manifest,
   sampleElevation,
   sampleSurface,
   toScene,
   type TerrainDataset,
 } from "@/lib/terrain/heightfield";
 import { pickTerrain } from "@/lib/terrain/picking";
+import { mapsUrlCoordinates } from "@/lib/urls";
 import { MAX_POINTS, parseTrack } from "@/lib/route-track";
 import { parseView, viewSearch } from "@/lib/views";
 
@@ -314,5 +318,52 @@ describe("osm decoding", () => {
     const out = densify(Float64Array.from([0, 0, 100, 0]), 30);
     expect(out.length / 2).toBe(5);
     expect(out[out.length - 2]).toBe(100);
+  });
+});
+
+describe("route stops", () => {
+  it("reads stop positions from Maps links and static map previews", () => {
+    expect(
+      mapsUrlCoordinates(
+        "https://www.google.com/maps/place/Mokoko/@51.37,-2.36,617m/data=!3m2!4m6!3m5!8m2!3d51.3786316!4d-2.3655861",
+      ),
+    ).toEqual({ lat: 51.3786316, lon: -2.3655861 });
+    expect(mapsUrlCoordinates("https://maps.google.com/?q=51.5,-2.6")).toEqual({ lat: 51.5, lon: -2.6 });
+    expect(
+      mapsUrlCoordinates("https://maps.google.com/maps/api/staticmap?center=51.329039%2C-2.7184458&zoom=17"),
+    ).toEqual({ lat: 51.329039, lon: -2.7184458 });
+    expect(mapsUrlCoordinates("https://maps.app.goo.gl/abc")).toBeNull();
+
+    const located = locateStops([
+      { id: "a", name: "Short link only", mapUrl: "https://maps.app.goo.gl/abc" },
+      {
+        id: "b",
+        name: "Cafe",
+        mapUrl: "https://maps.app.goo.gl/def",
+        imageUrl: "https://maps.google.com/maps/api/staticmap?center=51.4545%2C-2.5879",
+      },
+    ]);
+    expect(located).toHaveLength(1);
+    expect(located[0]).toMatchObject({ id: "b", number: 2 });
+    expect(Math.abs(located[0].e - 359247)).toBeLessThan(50);
+    expect(Math.abs(located[0].n - 173000)).toBeLessThan(50);
+  });
+
+  it("snaps a stop to the nearest point on the route", () => {
+    const at = nearestOnRoute([0, 0, 1000, 0, 1000, 1000], 400, 30);
+    expect(at).toEqual({ e: 400, n: 0, distance: 30 });
+    expect(nearestOnRoute([0, 0, 1000, 0, 1000, 1000], 1200, 600)).toMatchObject({ e: 1000, n: 600 });
+  });
+
+  it("adds Cheltenham and nearby villages to the regional view, villages as minor labels", () => {
+    const region = manifest.datasets.find((d) => d.id === "region")!;
+    const right = region.west + region.cols * region.cell;
+    const bottom = region.north - region.rows * region.cell;
+    const names = ["Cheltenham", "Whittington", "Withington", "Brockhampton", "Compton Abdale", "Guiting Power"];
+    for (const name of names) {
+      const l = region.landmarks.find((x) => x.name === name)!;
+      expect(l.e > region.west && l.e < right && l.n < region.north && l.n > bottom).toBe(true);
+      expect(Boolean(l.minor)).toBe(name !== "Cheltenham");
+    }
   });
 });

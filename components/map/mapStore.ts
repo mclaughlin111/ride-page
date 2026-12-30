@@ -36,3 +36,6 @@ export function useStore<T>(store: ReturnType<typeof createStore<T>>): T {
  * positions them each frame by writing transforms directly.
  */
 export const labelElements = new Map<string, HTMLElement>();
+
+/** Route stop marker elements, keyed by ride and stop id; positioned like labels. */
+export const stopElements = new Map<string, HTMLElement>();

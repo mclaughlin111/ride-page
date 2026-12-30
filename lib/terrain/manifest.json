@@ -335,6 +335,41 @@
           "name": "Black Mountains",
           "e": 325887,
           "n": 229609
+        },
+        {
+          "name": "Cheltenham",
+          "e": 395198,
+          "n": 222331
+        },
+        {
+          "name": "Whittington",
+          "e": 401370,
+          "n": 220771,
+          "minor": true
+        },
+        {
+          "name": "Withington",
+          "e": 403025,
+          "n": 215211,
+          "minor": true
+        },
+        {
+          "name": "Brockhampton",
+          "e": 403571,
+          "n": 222441,
+          "minor": true
+        },
+        {
+          "name": "Compton Abdale",
+          "e": 405980,
+          "n": 216481,
+          "minor": true
+        },
+        {
+          "name": "Guiting Power",
+          "e": 409416,
+          "n": 224673,
+          "minor": true
         }
       ]
     }

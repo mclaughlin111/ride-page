@@ -98,6 +98,8 @@ Rides live in `data/rides.json` (or `DATA_FILE_PATH`).
 - Multiple server processes sharing one file are not supported.
 - Only `https://` URLs are stored. Map links must be Google Maps URLs (including `maps.app.goo.gl` short links). Strava post links must be on `strava.com`.
 
+Uploaded GPX files for completed rides are stored in the same directory as `rides.json`, named `ride-<id>-<random>.gpx`; the ride's `gpx` field records the file name, original name, size and upload time. Replacing or removing a GPX, or deleting the ride, deletes the old file. Download it from `/api/rides/<id>/gpx`.
+
 Rides are sorted upcoming first by date/time (in each ride's timezone, default `Europe/London`), then completed rides, most recent first. The Strava post link is stored with the ride but only shown on the public page while the ride is completed.
 
 ### Persistent volume requirements
@@ -110,6 +112,7 @@ Copy the file while the app is running; writes are atomic so a copy is always a 
 
 ```bash
 cp data/rides.json "backups/rides-$(date +%F).json"
+cp data/*.gpx backups/ 2>/dev/null
 ```
 
 Restore by replacing the file (any time; it is re-read on every request). A cron job or host-level volume snapshot is recommended.

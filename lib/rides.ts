@@ -81,6 +81,8 @@ export function applyRideInput(
 ): Ride {
   return {
     ...input,
+    // The GPX file is managed by its own endpoint, so form saves keep it.
+    ...(existing.gpx ? { gpx: existing.gpx } : {}),
     id: existing.id,
     createdAt: existing.createdAt,
     updatedAt: now.toISOString(),

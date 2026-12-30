@@ -5,6 +5,7 @@ import { RideDates } from "./RideDates";
 import { RouteEmbed } from "./RouteEmbed";
 import { RouteSection } from "./RouteSection";
 import { StravaEmbed } from "./StravaEmbed";
+import { withBase } from "@/lib/basePath";
 import { getStravaPostUrl, isComplete } from "@/lib/rides";
 import { DEFAULT_TIMEZONE, type Ride } from "@/lib/types";
 import { isApprovedMapEmbedUrl, parseHttpsUrl, resolveMapsUrl } from "@/lib/urls";
@@ -86,6 +87,16 @@ export function RideCard({ ride, isAdmin = false }: { ride: Ride; isAdmin?: bool
               <StravaEmbed embed={stravaEmbed} title={`Strava post for ${ride.title}`} />
             </div>
           )}
+          {ride.gpx && (
+            <a
+              className="btn mt-3 w-full sm:w-auto"
+              href={withBase(`/api/rides/${encodeURIComponent(ride.id)}/gpx`)}
+              download
+              aria-label={`Download GPX file for ${ride.title}`}
+            >
+              Download GPX
+            </a>
+          )}
           {stravaImage && safeStravaUrl && (
             <a
               href={safeStravaUrl.href}
@@ -161,17 +172,10 @@ export function RideCard({ ride, isAdmin = false }: { ride: Ride; isAdmin?: bool
                 </div>
                 <div className="card mb-3 flex min-w-0 flex-1 items-stretch justify-between gap-3 px-4 py-3">
                   <div className="flex min-w-0 flex-1 flex-col gap-2">
-                    <div>
-                      <p className="break-words text-sm font-medium">
-                        <span className="sr-only">Stop {i + 1}: </span>
-                        {stop.name}
-                      </p>
-                      {stop.description && (
-                        <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-muted">
-                          {stop.description}
-                        </p>
-                      )}
-                    </div>
+                    <p className="break-words text-sm font-medium">
+                      <span className="sr-only">Stop {i + 1}: </span>
+                      {stop.name}
+                    </p>
                     <MapButton mapUrl={stop.mapUrl} name={stop.name} />
                   </div>
                   {stop.imageUrl && (

@@ -11,11 +11,13 @@ import {
   type Ride,
 } from "@/lib/types";
 import { withBase } from "@/lib/basePath";
+import { GPX_MAX_BYTES, formatBytes, isGpxFileName } from "@/lib/gpx";
 
 type StopDraft = {
   key: string;
   id?: string;
   name: string;
+  /** No longer editable; kept so saving doesn't wipe older descriptions. */
   description: string;
   mapUrl: string;
 };
@@ -91,6 +93,19 @@ function Field({
   );
 }
 
+/** Gzip in the browser so large tracks stay under proxy upload limits. */
+async function gpxBody(file: File): Promise<{ body: BodyInit; type: string }> {
+  if (typeof CompressionStream === "function" && typeof file.stream === "function") {
+    try {
+      const gz = file.stream().pipeThrough(new CompressionStream("gzip"));
+      return { body: await new Response(gz).blob(), type: "application/gzip" };
+    } catch {
+      // fall back to the plain file
+    }
+  }
+  return { body: file, type: "application/gpx+xml" };
+}
+
 function describedBy(id: string, error?: string, hasHint?: boolean) {
   return [hasHint ? `${id}-hint` : "", error ? `${id}-error` : ""]
     .filter(Boolean)
@@ -130,6 +145,95 @@ export function RideForm({
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [meetingOpen, setMeetingOpen] = useState(false);
+  // After the first successful save, retries update that ride instead of
+  // creating another (e.g. when only the GPX upload failed).
+  const [savedRide, setSavedRide] = useState<Ride | undefined>(ride);
+  const [gpxFile, setGpxFile] = useState<File | null>(null);
+  const [removeGpx, setRemoveGpx] = useState(false);
+  const [gpxError, setGpxError] = useState<string | null>(null);
+  const gpxInput = useRef<HTMLInputElement>(null);
+  const currentGpx = savedRide?.gpx;
+  const meetingSet = Boolean(
+    form.meetingName || form.meetingAddress || form.meetingMapUrl || form.meetingEmbedUrl,
+  );
+  const meetingHasError = Object.keys(errors).some((k) => k.startsWith("meetingLocation."));
+  const meetingExpanded = meetingOpen || meetingHasError;
+
+  function chooseGpx(file: File | null) {
+    setGpxError(null);
+    if (!file) {
+      setGpxFile(null);
+      if (gpxInput.current) gpxInput.current.value = "";
+      return;
+    }
+    if (!isGpxFileName(file.name)) {
+      setGpxError("Choose a .gpx file exported from Strava, Garmin or similar.");
+    } else if (file.size === 0) {
+      setGpxError("That file is empty.");
+    } else if (file.size > GPX_MAX_BYTES) {
+      setGpxError(`That file is too large (${formatBytes(file.size)}). The limit is 15 MB.`);
+    } else {
+      setGpxFile(file);
+      setRemoveGpx(false);
+      return;
+    }
+    setGpxFile(null);
+    if (gpxInput.current) gpxInput.current.value = "";
+  }
+
+  function clearMeeting() {
+    setForm((f) => ({
+      ...f,
+      meetingName: "",
+      meetingAddress: "",
+      meetingMapUrl: "",
+      meetingEmbedUrl: "",
+    }));
+    setErrors((e) =>
+      Object.fromEntries(Object.entries(e).filter(([k]) => !k.startsWith("meetingLocation."))),
+    );
+  }
+
+  /** Upload or remove the GPX file after the ride itself has saved. */
+  async function syncGpx(target: Ride): Promise<Ride | null> {
+    if (!form.complete || (!gpxFile && !(removeGpx && target.gpx))) return target;
+    const url = withBase(`/api/rides/${encodeURIComponent(target.id)}/gpx`);
+    try {
+      let response: Response;
+      if (gpxFile) {
+        const { body, type } = await gpxBody(gpxFile);
+        response = await fetch(url, {
+          method: "PUT",
+          headers: { "Content-Type": type, "X-File-Name": encodeURIComponent(gpxFile.name) },
+          body,
+        });
+      } else {
+        response = await fetch(url, { method: "DELETE" });
+      }
+      if (response.status === 401) {
+        onSessionExpired();
+        return null;
+      }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const reason =
+          response.status === 413
+            ? "The GPX file is too large to upload."
+            : (data.error ?? "The GPX file could not be saved.");
+        setGpxError(reason);
+        setSaveError(`The ride was saved, but the GPX file was not: ${reason} Fix it and save again.`);
+        return null;
+      }
+      setGpxFile(null);
+      setRemoveGpx(false);
+      if (gpxInput.current) gpxInput.current.value = "";
+      return data.ride as Ride;
+    } catch {
+      setSaveError("The ride was saved, but the GPX upload could not reach the server. Save again to retry.");
+      return null;
+    }
+  }
 
   async function deleteRide() {
     if (!ride) return;
@@ -214,9 +318,9 @@ export function RideForm({
 
     try {
       const response = await fetch(
-        withBase(ride ? `/api/rides/${encodeURIComponent(ride.id)}` : "/api/rides"),
+        withBase(savedRide ? `/api/rides/${encodeURIComponent(savedRide.id)}` : "/api/rides"),
         {
-          method: ride ? "PUT" : "POST",
+          method: savedRide ? "PUT" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         },
@@ -235,7 +339,9 @@ export function RideForm({
         setSaveError(data.error ?? "The ride could not be saved. Please try again.");
         return;
       }
-      onSaved(data.ride);
+      setSavedRide(data.ride);
+      const final = await syncGpx(data.ride);
+      if (final) onSaved(final);
     } catch {
       setSaveError("Could not reach the server. Check your connection and try again.");
     } finally {
@@ -309,6 +415,29 @@ export function RideForm({
 
       <fieldset className="card flex flex-col gap-4 p-4">
         <legend className="label bg-background px-1">Meeting location (optional)</legend>
+        <div className="flex items-center justify-between gap-3">
+          <p className="min-w-0 truncate text-sm" data-testid="meeting-summary">
+            {meetingSet ? (
+              form.meetingName || "Incomplete meeting location"
+            ) : (
+              <span className="text-muted">No meeting point</span>
+            )}
+          </p>
+          <button
+            type="button"
+            className="btn shrink-0"
+            aria-expanded={meetingExpanded}
+            aria-controls="meeting-fields"
+            onClick={() => setMeetingOpen(!meetingExpanded)}
+          >
+            {meetingExpanded ? "Hide" : meetingSet ? "Edit" : "+ Add meeting point"}
+          </button>
+        </div>
+        <div
+          id="meeting-fields"
+          hidden={!meetingExpanded}
+          className={meetingExpanded ? "flex flex-col gap-4" : "hidden"}
+        >
         <Field
           id="meetingName"
           label="Location name"
@@ -344,6 +473,19 @@ export function RideForm({
             aria-describedby={describedBy("meetingEmbedUrl", errors["meetingLocation.embedUrl"], true)}
           />
         </Field>
+        {meetingSet && (
+          <button
+            type="button"
+            className="btn self-start"
+            onClick={() => {
+              clearMeeting();
+              setMeetingOpen(false);
+            }}
+          >
+            Remove meeting point
+          </button>
+        )}
+        </div>
       </fieldset>
 
       <fieldset className="card flex flex-col gap-4 p-4">
@@ -413,11 +555,13 @@ export function RideForm({
             <Field id={`stop-${i}-name`} label="Name" error={errors[`stops.${i}.name`]}>
               {textField(`stop-${i}-name`, `stops.${i}.name`, stop.name, (v) => updateStop(i, { name: v }), { maxLength: 120 })}
             </Field>
-            <Field id={`stop-${i}-description`} label="Description" error={errors[`stops.${i}.description`]}>
-              {textField(`stop-${i}-description`, `stops.${i}.description`, stop.description, (v) => updateStop(i, { description: v }), { maxLength: 500 })}
-            </Field>
-            <Field id={`stop-${i}-mapUrl`} label="Google Maps link" error={errors[`stops.${i}.mapUrl`]}>
-              {textField(`stop-${i}-mapUrl`, `stops.${i}.mapUrl`, stop.mapUrl, (v) => updateStop(i, { mapUrl: v }), { type: "url", inputMode: "url" })}
+            <Field
+              id={`stop-${i}-mapUrl`}
+              label="Google Maps link"
+              error={errors[`stops.${i}.mapUrl`]}
+              hint="Places the stop on the route map and shows its preview on hover."
+            >
+              {textField(`stop-${i}-mapUrl`, `stops.${i}.mapUrl`, stop.mapUrl, (v) => updateStop(i, { mapUrl: v }), { type: "url", inputMode: "url" }, true)}
             </Field>
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn" onClick={() => moveStop(i, -1)} disabled={i === 0} aria-label={`Move stop ${i + 1} up`}>
@@ -481,6 +625,57 @@ export function RideForm({
             />
           </Field>
         )}
+        {form.complete && (
+          <Field
+            id="gpxFile"
+            label="GPX file (optional)"
+            error={gpxError ?? undefined}
+            hint="Upload the .gpx exported from Strava or Garmin (up to 15 MB). Choosing a new file replaces the current one."
+          >
+            {currentGpx && !gpxFile && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border border-line-soft px-3 py-2 text-sm" data-testid="current-gpx">
+                <span className={`min-w-0 truncate ${removeGpx ? "text-muted line-through" : ""}`}>
+                  {currentGpx.name}{" "}
+                  <span className="text-xs text-muted">· {formatBytes(currentGpx.size)}</span>
+                </span>
+                <span className="flex gap-2">
+                  {!removeGpx && (
+                    <a
+                      className="btn"
+                      href={withBase(`/api/rides/${encodeURIComponent(savedRide!.id)}/gpx`)}
+                      download
+                    >
+                      Download
+                    </a>
+                  )}
+                  <button type="button" className="btn" onClick={() => setRemoveGpx(!removeGpx)}>
+                    {removeGpx ? "Keep" : "Remove"}
+                  </button>
+                </span>
+              </div>
+            )}
+            <input
+              ref={gpxInput}
+              id="gpxFile"
+              type="file"
+              accept=".gpx,application/gpx+xml"
+              className="input py-2 text-xs file:mr-3 file:border file:border-line file:bg-surface file:px-3 file:py-1 file:text-xs file:uppercase"
+              onChange={(e) => chooseGpx(e.target.files?.[0] ?? null)}
+              aria-invalid={gpxError ? true : undefined}
+              aria-describedby={describedBy("gpxFile", gpxError ?? undefined, true)}
+            />
+            {gpxFile && (
+              <p className="flex items-center justify-between gap-2 text-xs">
+                <span className="min-w-0 truncate">
+                  {currentGpx ? "Replaces current file with" : "Will upload"} {gpxFile.name} ({formatBytes(gpxFile.size)})
+                </span>
+                <button type="button" className="btn" onClick={() => chooseGpx(null)}>
+                  Clear
+                </button>
+              </p>
+            )}
+          </Field>
+        )}
       </div>
 
       {errors._form && (
@@ -491,7 +686,7 @@ export function RideForm({
 
       <div className="flex gap-3">
         <button type="submit" className="btn btn-solid flex-1" disabled={saving}>
-          {saving ? "Saving…" : ride ? "Save changes" : "Add ride"}
+          {saving ? "Saving…" : savedRide ? "Save changes" : "Add ride"}
         </button>
         <button type="button" className="btn" onClick={onCancel} disabled={saving || deleting}>
           Cancel

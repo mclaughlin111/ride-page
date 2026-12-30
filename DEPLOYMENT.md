@@ -116,6 +116,7 @@ Notes:
 - `proxy_pass` has no URI part, so the full `/ride/...` path reaches Next unchanged.
 - Do not add a `return 301 /ride/;` rule. Next redirects `/ride/` to `/ride`, so it would loop.
 - The login cookie is `Secure`, so the site must be served over HTTPS (it is).
+- GPX uploads are gzipped by the browser, so most fit under Nginx's default 1 MB `client_max_body_size`. For very large GPX files, add `client_max_body_size 16m;` to this block.
 
 Back up the config, test and reload (reload does not drop existing connections):
 
@@ -140,6 +141,7 @@ curl -I https://tommcl.co.uk/ride
 
 ```bash
 docker compose cp ride:/app/data/rides.json ./rides-backup-$(date +%Y%m%d).json
+docker compose cp ride:/app/data ./ride-data-backup-$(date +%Y%m%d)   # includes uploaded GPX files
 ```
 
 Restore:

@@ -30,6 +30,16 @@ export type RideRoute = {
   embedUrl?: string;
 };
 
+/** GPX file uploaded for a completed ride, stored next to rides.json. */
+export type RideGpx = {
+  /** File name on disk, in the same directory as rides.json. */
+  file: string;
+  /** Original upload name, used for downloads. */
+  name: string;
+  size: number;
+  uploadedAt: string;
+};
+
 export type Ride = {
   id: string;
   title: string;
@@ -51,6 +61,8 @@ export type Ride = {
   stravaEmbed?: StravaEmbed;
   /** Preview image found server-side from stravaPostUrl; never accepted from clients. */
   stravaImageUrl?: string;
+  /** Set only by the GPX upload endpoint; never accepted from the ride form. */
+  gpx?: RideGpx;
   createdAt: string;
   updatedAt: string;
 };

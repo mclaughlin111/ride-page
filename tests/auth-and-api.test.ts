@@ -20,6 +20,12 @@ import { POST as logout } from "@/app/api/auth/logout/route";
 import { GET as sessionRoute } from "@/app/api/auth/session/route";
 import { GET as listRides, POST as createRideRoute } from "@/app/api/rides/route";
 import { DELETE, PUT } from "@/app/api/rides/[id]/route";
+import {
+  DELETE as deleteGpx,
+  GET as getGpx,
+  PUT as putGpx,
+} from "@/app/api/rides/[id]/gpx/route";
+import { gzipSync } from "node:zlib";
 
 const SECRET = "test-secret-with-enough-length";
 const PASSWORD = "correct horse";
@@ -272,5 +278,117 @@ describe("rides API", () => {
     }
     const { rides } = await (await listRides()).json();
     expect(rides.map((r: { date: string }) => r.date)).toEqual(["2026-10-01", "2026-12-01"]);
+  });
+});
+
+const GPX = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="StravaGPX"><trk><trkseg>
+<trkpt lat="51.45" lon="-2.58"><ele>10</ele></trkpt>
+<trkpt lat="51.46" lon="-2.59"><ele>12</ele></trkpt>
+</trkseg></trk></gpx>
+`;
+
+function gpxReq(id: string, body: Buffer | string, opts: { cookie?: string; name?: string; gzip?: boolean } = {}) {
+  return new NextRequest(`http://localhost:3000/api/rides/${id}/gpx`, {
+    method: "PUT",
+    headers: {
+      "content-type": opts.gzip ? "application/gzip" : "application/gpx+xml",
+      host: "localhost:3000",
+      "x-file-name": encodeURIComponent(opts.name ?? "Morning Ride.gpx"),
+      ...(opts.cookie ? { cookie: opts.cookie } : {}),
+    },
+    body: new Uint8Array(typeof body === "string" ? Buffer.from(body) : body),
+  });
+}
+
+describe("GPX uploads", () => {
+  async function createCompleted(cookie: string) {
+    const res = await createRideRoute(
+      req("/api/rides", { method: "POST", cookie, body: { ...validBody, status: "complete" } }),
+    );
+    return (await res.json()).ride as { id: string };
+  }
+
+  it("stores, keeps, replaces, downloads and removes a GPX next to rides.json", async () => {
+    const cookie = authedCookie();
+    const { id } = await createCompleted(cookie);
+    const ctx = { params: Promise.resolve({ id }) };
+
+    expect((await putGpx(gpxReq(id, GPX), ctx)).status).toBe(401);
+
+    const up = await putGpx(gpxReq(id, gzipSync(GPX), { cookie, gzip: true }), ctx);
+    expect(up.status).toBe(200);
+    const first = (await up.json()).ride.gpx;
+    expect(first).toMatchObject({ name: "Morning Ride.gpx", size: Buffer.byteLength(GPX) });
+    expect(await fs.readFile(path.join(dir, first.file), "utf8")).toBe(GPX);
+    const stored = JSON.parse(await fs.readFile(path.join(dir, "rides.json"), "utf8"));
+    expect(stored[0].gpx.file).toBe(first.file);
+
+    // Saving the ride form keeps the file and ignores client-sent GPX fields.
+    const edited = await PUT(
+      req(`/api/rides/${id}`, {
+        method: "PUT",
+        cookie,
+        body: { ...validBody, status: "complete", gpx: { file: "ride-x-00000000.gpx", name: "x.gpx" } },
+      }),
+      ctx,
+    );
+    expect((await edited.json()).ride.gpx.file).toBe(first.file);
+
+    const download = await getGpx(req(`/api/rides/${id}/gpx`), ctx);
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-disposition")).toContain("Morning Ride.gpx");
+    expect(await download.text()).toBe(GPX);
+
+    const replaced = await putGpx(gpxReq(id, GPX, { cookie, name: "v2.gpx" }), ctx);
+    const second = (await replaced.json()).ride.gpx;
+    expect(second.file).not.toBe(first.file);
+    await expect(fs.access(path.join(dir, first.file))).rejects.toThrow();
+
+    const removed = await deleteGpx(req(`/api/rides/${id}/gpx`, { method: "DELETE", cookie }), ctx);
+    expect((await removed.json()).ride.gpx).toBeUndefined();
+    await expect(fs.access(path.join(dir, second.file))).rejects.toThrow();
+    expect((await getGpx(req(`/api/rides/${id}/gpx`), ctx)).status).toBe(404);
+  });
+
+  it("rejects invalid uploads and reports missing files", async () => {
+    const cookie = authedCookie();
+    const { id } = await createCompleted(cookie);
+    const ctx = { params: Promise.resolve({ id }) };
+
+    expect((await putGpx(gpxReq(id, GPX, { cookie, name: "ride.fit" }), ctx)).status).toBe(400);
+    expect((await putGpx(gpxReq(id, "<html></html>", { cookie }), ctx)).status).toBe(400);
+    expect((await putGpx(gpxReq(id, "", { cookie }), ctx)).status).toBe(400);
+    expect((await putGpx(gpxReq(id, Buffer.from("not gzip"), { cookie, gzip: true }), ctx)).status).toBe(400);
+    const other = { params: Promise.resolve({ id: "nope" }) };
+    expect((await putGpx(gpxReq("nope", GPX, { cookie }), other)).status).toBe(404);
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith(".gpx"))).toEqual([]);
+
+    const up = await putGpx(gpxReq(id, GPX, { cookie }), ctx);
+    const { file } = (await up.json()).ride.gpx;
+    await fs.rm(path.join(dir, file));
+    const missing = await getGpx(req(`/api/rides/${id}/gpx`), ctx);
+    expect(missing.status).toBe(404);
+    expect((await missing.json()).error).toMatch(/missing/);
+  });
+
+  it("deletes the GPX file with its ride", async () => {
+    const cookie = authedCookie();
+    const { id } = await createCompleted(cookie);
+    const ctx = { params: Promise.resolve({ id }) };
+    const { file } = (await (await putGpx(gpxReq(id, GPX, { cookie }), ctx)).json()).ride.gpx;
+    await DELETE(req(`/api/rides/${id}`, { method: "DELETE", cookie }), ctx);
+    await expect(fs.access(path.join(dir, file))).rejects.toThrow();
+  });
+
+  it("loads stored rides without GPX and drops malformed GPX references", async () => {
+    const base = { ...validBody, id: "r1", createdAt: "2026-10-01T10:00:00.000Z", updatedAt: "2026-10-01T10:00:00.000Z" };
+    await fs.writeFile(
+      path.join(dir, "rides.json"),
+      JSON.stringify([base, { ...base, id: "r2", gpx: { file: "../../etc/passwd", name: "x" } }]),
+    );
+    const { rides } = await (await listRides()).json();
+    expect(rides).toHaveLength(2);
+    expect(rides.every((r: { gpx?: unknown }) => r.gpx === undefined)).toBe(true);
   });
 });

@@ -7,6 +7,11 @@ import { densify, insideDataset } from "@/lib/terrain/osm";
 
 export type RouteLine = { id: string; color: string; points: number[] };
 
+/** Same lift as the draped route, so things placed on it sit on the line. */
+export function routeLift(field: Heightfield, exaggeration: number) {
+  return 0.002 + 3 * sceneScale(field) * exaggeration;
+}
+
 /** Scene-space polyline pieces draped on the exaggerated terrain. */
 export function drapeRoute(
   field: Heightfield,
@@ -17,7 +22,7 @@ export function drapeRoute(
   // Heights come from the exact mesh triangles, so only the chord between
   // samples can dip under a facet; that error grows with exaggeration, so
   // the lift does too.
-  const lift = 0.002 + 3 * vs;
+  const lift = routeLift(field, exaggeration);
   const dense = densify(Float64Array.from(points), field.cell / 3);
   const pieces: [number, number, number][][] = [];
   let run: [number, number, number][] = [];

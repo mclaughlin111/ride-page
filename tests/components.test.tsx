@@ -125,7 +125,8 @@ describe("RideCard", () => {
       />,
     );
     expect(screen.getByText("Bring lights")).toBeTruthy();
-    expect(screen.getByText("Flat whites")).toBeTruthy();
+    expect(screen.getByText("Cafe One")).toBeTruthy();
+    expect(screen.queryByText("Flat whites")).toBeNull();
     const links = screen.getAllByRole("link", { name: /Open .* in Maps/ });
     expect(links).toHaveLength(3);
     expect(links[0].getAttribute("href")).toBe("https://maps.google.com/?q=clock");

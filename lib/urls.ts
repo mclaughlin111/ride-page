@@ -119,3 +119,33 @@ export function isAllowedImageUrl(value: unknown): boolean {
   if (!url) return false;
   return PREVIEW_IMAGE_DOMAINS.some((d) => hostMatches(url.hostname, d));
 }
+
+const LAT_LON = String.raw`(-?\d{1,2}(?:\.\d+)?),\s*(-?\d{1,3}(?:\.\d+)?)`;
+
+function validLatLon(lat: number, lon: number): { lat: number; lon: number } | null {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180 || (lat === 0 && lon === 0)) return null;
+  return { lat, lon };
+}
+
+/**
+ * Coordinates encoded in a Google Maps link or static map image URL: the
+ * place pin (!3d…!4d…) first, then q/ll/center/query parameters, then the
+ * viewport (@lat,lon). Short maps.app.goo.gl links carry none.
+ */
+export function mapsUrlCoordinates(value: string | undefined): { lat: number; lon: number } | null {
+  if (!value) return null;
+  let text = value;
+  try {
+    text = decodeURIComponent(value);
+  } catch {
+    // use the raw value
+  }
+  const pin = text.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+  if (pin) return validLatLon(Number(pin[1]), Number(pin[2]));
+  const param = text.match(new RegExp(String.raw`[?&](?:q|ll|center|query|destination|sll)=` + LAT_LON));
+  if (param) return validLatLon(Number(param[1]), Number(param[2]));
+  const at = text.match(new RegExp("@" + LAT_LON));
+  if (at) return validLatLon(Number(at[1]), Number(at[2]));
+  return null;
+}

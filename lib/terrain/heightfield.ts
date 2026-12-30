@@ -5,8 +5,15 @@ export const NODATA = -32768;
 
 export type GridPoint = { e: number; n: number };
 
-/** span: end points for features that cross something (e.g. a bridge). */
-export type Landmark = GridPoint & { name: string; span?: [GridPoint, GridPoint] };
+/**
+ * span: end points for features that cross something (e.g. a bridge).
+ * minor: small places whose label only shows once the camera is close.
+ */
+export type Landmark = GridPoint & {
+  name: string;
+  span?: [GridPoint, GridPoint];
+  minor?: boolean;
+};
 
 /** Metadata for one baked heightfield, in British National Grid metres (EPSG:27700). */
 export type TerrainDataset = {

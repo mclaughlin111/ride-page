@@ -5,6 +5,7 @@ import {
   ROUTE_PROVIDERS,
   type FieldErrors,
   type Ride,
+  type RideGpx,
   type RideInput,
   type RideRoute,
   type RideStop,
@@ -12,6 +13,7 @@ import {
   type StravaEmbed,
 } from "./types";
 import { parseStravaEmbed } from "./strava";
+import { cleanGpxName, isStoredGpxName } from "./gpx";
 import {
   extractIframeSrc,
   isAllowedImageUrl,
@@ -181,7 +183,27 @@ function parseStops(
   });
 }
 
-/** Validate untrusted ride fields (from the admin form or stored JSON). */
+/** GPX reference from stored JSON; malformed ones are dropped, not fatal. */
+function parseGpx(raw: unknown): RideGpx | undefined {
+  if (!isRecord(raw) || !isStoredGpxName(raw.file)) return undefined;
+  const size = typeof raw.size === "number" && raw.size >= 0 ? Math.round(raw.size) : 0;
+  const uploadedAt =
+    typeof raw.uploadedAt === "string" && !Number.isNaN(Date.parse(raw.uploadedAt))
+      ? raw.uploadedAt
+      : new Date(0).toISOString();
+  return {
+    file: raw.file,
+    name: cleanGpxName(text(raw.name) ?? raw.file),
+    size,
+    uploadedAt,
+  };
+}
+
+/**
+ * Validate untrusted ride fields (from the admin form or stored JSON).
+ * trustImages marks stored data: server-set fields (preview images, GPX
+ * reference) are kept only then.
+ */
 export function parseRideInput(
   raw: unknown,
   options: { trustImages?: boolean } = {},
@@ -266,6 +288,7 @@ export function parseRideInput(
   }
 
   const stravaImageUrl = trustImages ? text(raw.stravaImageUrl) : undefined;
+  const gpx = trustImages ? parseGpx(raw.gpx) : undefined;
 
   if (Object.keys(errors).length > 0) return { ok: false, errors };
 
@@ -301,6 +324,7 @@ export function parseRideInput(
       ...(stravaImageUrl && isAllowedImageUrl(stravaImageUrl)
         ? { stravaImageUrl }
         : {}),
+      ...(gpx ? { gpx } : {}),
     },
   };
 }

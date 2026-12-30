@@ -8,16 +8,17 @@ import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import {
   manifest,
   sampleElevation,
+  sampleSurface,
   sceneScale,
   toScene,
   type Heightfield,
 } from "@/lib/terrain/heightfield";
-import type { OsmData } from "@/lib/terrain/osm";
+import { insideDataset, type OsmData } from "@/lib/terrain/osm";
 import { pickTerrain } from "@/lib/terrain/picking";
 import { LandmarkModels } from "./LandmarkModels";
 import { OsmLines, useOsmTextures } from "./OsmLayer";
-import { RouteLayer, type RouteLine } from "./RouteLayer";
-import { headingStore, hoverStore, labelElements } from "./mapStore";
+import { RouteLayer, routeLift, type RouteLine } from "./RouteLayer";
+import { headingStore, hoverStore, labelElements, stopElements } from "./mapStore";
 import type { FillClass, MapPalette } from "./palette";
 import { TerrainMesh, type TerrainUniforms } from "./TerrainMesh";
 
@@ -39,11 +40,17 @@ export type TerrainSceneProps = {
   osmEnabled: boolean[];
   palette: MapPalette;
   routes: RouteLine[];
+  /** Points on the shown routes where stop markers hang (BNG metres). */
+  stops: StopAnchor[];
 };
+
+export type StopAnchor = { key: string; e: number; n: number };
 
 const PAN_LIMIT = 6;
 const FOV = 38;
 const TRANSITION_MS = 750;
+/** Minor landmark labels (villages) appear once the camera is this close. */
+const MINOR_LABEL_RANGE_M = 55_000;
 /** About one revolution every three minutes twenty seconds. */
 const AUTO_ROTATE_SPEED = (Math.PI * 2) / 200;
 /** Quiet time after interacting (or a reset) before rotation eases back in. */
@@ -366,22 +373,78 @@ function LabelProjector({
       const elev = sampleElevation(field, l.e, l.n);
       if (Number.isNaN(elev)) return [];
       const p = toScene(field, l.e, l.n);
-      return [{ name: l.name, pos: new THREE.Vector3(p.x, Math.max(elev, 0) * s, p.z) }];
+      return [
+        {
+          name: l.name,
+          minor: !!l.minor,
+          pos: new THREE.Vector3(p.x, Math.max(elev, 0) * s, p.z),
+        },
+      ];
     });
   }, [field, exaggeration]);
+  const minorRange = MINOR_LABEL_RANGE_M * sceneScale(field);
   const v = useMemo(() => new THREE.Vector3(), []);
 
   useFrame(() => {
     for (const a of anchors) {
       const el = labelElements.get(a.name);
       if (!el) continue;
+      const near = !a.minor || camera.position.distanceTo(a.pos) < minorRange;
       v.copy(a.pos).project(camera);
-      const visible = labels && v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05;
+      const visible =
+        labels && near && v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05;
       el.style.visibility = visible ? "visible" : "hidden";
       if (!visible) continue;
       const x = ((v.x + 1) / 2) * size.width;
       const y = ((1 - v.y) / 2) * size.height;
       el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    }
+  });
+
+  return null;
+}
+
+/** Moves the HTML stop markers onto their points on the draped route. */
+function StopProjector({
+  field,
+  exaggeration,
+  stops,
+}: {
+  field: Heightfield;
+  exaggeration: number;
+  stops: StopAnchor[];
+}) {
+  const { camera, size } = useThree();
+  const anchors = useMemo(() => {
+    const vs = sceneScale(field) * exaggeration;
+    const lift = routeLift(field, exaggeration);
+    return stops.flatMap((s) => {
+      if (!insideDataset(field, s.e, s.n)) return [];
+      const h = sampleSurface(field, s.e, s.n);
+      if (Number.isNaN(h)) return [];
+      const p = toScene(field, s.e, s.n);
+      return [{ key: s.key, pos: new THREE.Vector3(p.x, h * vs + lift, p.z) }];
+    });
+  }, [field, exaggeration, stops]);
+  const v = useMemo(() => new THREE.Vector3(), []);
+
+  useFrame(() => {
+    const placed = new Set<string>();
+    for (const a of anchors) {
+      const el = stopElements.get(a.key);
+      if (!el) continue;
+      placed.add(a.key);
+      v.copy(a.pos).project(camera);
+      const visible = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05;
+      el.style.visibility = visible ? "visible" : "hidden";
+      if (!visible) continue;
+      const x = ((v.x + 1) / 2) * size.width;
+      const y = ((1 - v.y) / 2) * size.height;
+      el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    }
+    // Stops outside this area's terrain stay hidden.
+    for (const [key, el] of stopElements) {
+      if (!placed.has(key)) el.style.visibility = "hidden";
     }
   });
 
@@ -482,6 +545,7 @@ export default function TerrainScene(props: TerrainSceneProps) {
     osm,
     osmEnabled,
     routes,
+    stops,
     palette,
   } = props;
   const osmForField = osm && osm.dataset === field.id ? osm : null;
@@ -541,6 +605,7 @@ export default function TerrainScene(props: TerrainSceneProps) {
       />
       {models && <LandmarkModels field={field} exaggeration={exaggeration} palette={palette} />}
       <LabelProjector field={field} exaggeration={exaggeration} labels={labels} />
+      <StopProjector field={field} exaggeration={exaggeration} stops={stops} />
       <HoverMarker color={palette.accent} />
       <HoverPicker field={field} exaggeration={exaggeration} uniformsRef={uniformsRef} />
       <OrbitControls

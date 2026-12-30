@@ -6,6 +6,7 @@ import {
   requireAdmin,
   storageErrorResponse,
 } from "@/lib/api";
+import { removeGpxFile } from "@/lib/gpx-storage";
 import { attachPreviewImages } from "@/lib/preview";
 import { applyRideInput } from "@/lib/rides";
 import { readRides, updateRides } from "@/lib/storage";
@@ -54,11 +55,13 @@ export async function DELETE(request: NextRequest, { params }: Context) {
 
   const { id } = await params;
   try {
-    const removed = await updateRides((rides) => {
-      const next = rides.filter((r) => r.id !== id);
-      return { rides: next, result: next.length !== rides.length };
+    const removed = await updateRides<Ride | null>((rides) => {
+      const ride = rides.find((r) => r.id === id) ?? null;
+      return { rides: rides.filter((r) => r.id !== id), result: ride };
     });
-    return removed ? json({ ok: true }) : json(NOT_FOUND, 404);
+    if (!removed) return json(NOT_FOUND, 404);
+    await removeGpxFile(removed.gpx?.file);
+    return json({ ok: true });
   } catch (error) {
     return storageErrorResponse(error);
   }
